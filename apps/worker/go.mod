@@ -2,7 +2,10 @@ module paas-indonesia/apps/worker
 
 go 1.22
 
-require github.com/jackc/pgx/v5 v5.7.1
+require (
+	github.com/jackc/pgx/v5 v5.7.1
+	paas-indonesia/packages/detection v0.0.0
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
@@ -12,3 +15,5 @@ require (
 	golang.org/x/sync v0.8.0 // indirect
 	golang.org/x/text v0.18.0 // indirect
 )
+
+replace paas-indonesia/packages/detection => ../../packages/detection

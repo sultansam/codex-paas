@@ -18,6 +18,7 @@ type createDeploymentRequest struct {
 	CommitSHA        *string        `json:"commit_sha"`
 	CommitMessage    *string        `json:"commit_message"`
 	SourcePath       *string        `json:"source_path"`
+	GitURL           *string        `json:"git_url"`
 	Environment      map[string]any `json:"environment_overrides"`
 	BuildOverrides   map[string]any `json:"build_overrides"`
 	DeploymentReason *string        `json:"deployment_reason"`
@@ -52,7 +53,9 @@ func (s *Server) createDeployment(w http.ResponseWriter, r *http.Request) {
 	user := userFromRequest(r)
 	projectID := r.PathValue("project_id")
 
-	if !s.ensureProjectAccess(w, r, user.ID, projectID) {
+	project, err := s.store.GetProject(r.Context(), user.ID, projectID)
+	if err != nil {
+		writeProjectError(w, err)
 		return
 	}
 
@@ -88,6 +91,13 @@ func (s *Server) createDeployment(w http.ResponseWriter, r *http.Request) {
 	if req.SourcePath != nil {
 		metadata["source_path"] = *req.SourcePath
 		metadata["execution_mode"] = "docker_local"
+	}
+	if req.GitURL != nil {
+		metadata["git_url"] = *req.GitURL
+		metadata["execution_mode"] = "git"
+	} else if req.SourcePath == nil && project.GitURL != nil && *project.GitURL != "" {
+		metadata["git_url"] = *project.GitURL
+		metadata["execution_mode"] = "git"
 	}
 
 	details, err := s.store.CreateDeployment(r.Context(), store.CreateDeploymentParams{
@@ -242,6 +252,7 @@ func (req *createDeploymentRequest) normalize() {
 	req.CommitSHA = trimStringPtr(req.CommitSHA)
 	req.CommitMessage = trimStringPtr(req.CommitMessage)
 	req.SourcePath = trimStringPtr(req.SourcePath)
+	req.GitURL = trimStringPtr(req.GitURL)
 	req.DeploymentReason = trimStringPtr(req.DeploymentReason)
 }
 
@@ -260,6 +271,17 @@ func validateCreateDeployment(req createDeploymentRequest) error {
 	}
 	if req.SourcePath != nil && len(*req.SourcePath) > 500 {
 		return errors.New("source_path must be at most 500 characters")
+	}
+	if req.SourcePath != nil && req.GitURL != nil {
+		return errors.New("only one of source_path or git_url can be provided")
+	}
+	if req.GitURL != nil {
+		if len(*req.GitURL) > 500 {
+			return errors.New("git_url must be at most 500 characters")
+		}
+		if !isPublicGitURL(*req.GitURL) {
+			return errors.New("git_url must be a public http(s) URL")
+		}
 	}
 	return nil
 }

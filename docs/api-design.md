@@ -587,6 +587,30 @@ Response `202`.
 
 ## 7. Deployment API
 
+### `POST /projects/{project_id}/source-detections`
+
+Preview framework/runtime detection before deployment. V1 supports local `source_path` and public `git_url`.
+
+Request:
+
+```json
+{
+  "application_id": "uuid",
+  "source_path": "examples/go-hello-app",
+  "branch": "main"
+}
+```
+
+Rules:
+
+- Exactly one of `source_path` or `git_url` is required.
+- Public Git URLs must use `http` or `https`.
+- Private Git credentials are not supported in V1.
+
+Response `201`: persisted source detection result.
+
+Source detection intentionally does not read `.env*` files. Environment variables are configured manually or injected from platform-managed services.
+
 ### `GET /projects/{project_id}/deployments`
 
 Query:
@@ -651,6 +675,27 @@ SSE event:
 event: log
 data: {"timestamp":"2026-04-30T03:00:00Z","level":"info","source":"builder","message":"Building image"}
 ```
+
+Worker failure logs include human-friendly metadata:
+
+```json
+{
+  "level": "error",
+  "source": "worker",
+  "message": "Application image build failed.",
+  "metadata": {
+    "raw_error": "build command failed: exit status 1",
+    "error_summary": {
+      "category": "BUILD_FAILED",
+      "summary": "Application image build failed.",
+      "likely_causes": ["Dependency installation failed."],
+      "suggested_fixes": ["Check build logs immediately before this error."]
+    }
+  }
+}
+```
+
+Deployments also store the same `error_summary` in deployment metadata for dashboard summaries.
 
 ### `GET /projects/{project_id}/deployments/{deployment_id}/events`
 
@@ -750,8 +795,7 @@ Request:
 {
   "domain": "api.example.id",
   "validation_method": "dns",
-  "binding_type": "application",
-  "binding_id": "uuid"
+  "application_id": "uuid"
 }
 ```
 
@@ -761,20 +805,11 @@ Response `201`:
 {
   "data": {
     "id": "uuid",
+    "application_id": "uuid",
     "domain": "api.example.id",
+    "validation_method": "dns",
+    "validation_token": "paas-id-verify-api-example-id",
     "validation_status": "pending",
-    "dns_records": [
-      {
-        "type": "TXT",
-        "name": "_paas-verify.api.example.id",
-        "value": "verify_xxxxx"
-      },
-      {
-        "type": "CNAME",
-        "name": "api.example.id",
-        "value": "edge.<domain-platform>"
-      }
-    ],
     "ssl_status": "pending"
   }
 }
@@ -782,7 +817,7 @@ Response `201`:
 
 ### `POST /projects/{project_id}/domains/{domain_id}/verify`
 
-Manual verification retry. Response `202`.
+Manual verification retry. Response `200`.
 
 ### `DELETE /projects/{project_id}/domains/{domain_id}`
 
@@ -1028,4 +1063,3 @@ Response `202`: deployment.
 7. Metrics/logs dashboard.
 8. AI recommendations, anomalies, troubleshoot.
 9. Billing and local payments.
-

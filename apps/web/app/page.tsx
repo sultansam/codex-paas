@@ -1,1205 +1,1072 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Activity,
-  Box,
-  CheckCircle2,
-  ChevronRight,
-  CircleDashed,
-  Database,
-  ExternalLink,
-  Globe2,
-  HardDrive,
-  KeyRound,
-  Lock,
-  Network,
-  Package,
-  Play,
-  Rocket,
-  Server,
-  Settings,
-  TerminalSquare,
-  Workflow,
-  XCircle
+  BarChart3,
+  Bike,
+  CalendarDays,
+  Calculator,
+  CircleDollarSign,
+  ClipboardList,
+  CreditCard,
+  History,
+  MinusCircle,
+  Plus,
+  Printer,
+  ReceiptText,
+  RefreshCcw,
+  Save,
+  Search,
+  Trash2,
+  UserRound,
+  WalletCards
 } from "lucide-react";
 
-type User = {
-  id: string;
-  email: string;
-  full_name: string;
-};
-
-type Project = {
+type Product = {
   id: string;
   name: string;
-  description: string | null;
+  group: "Pempek kecil" | "Pempek besar";
+  price: number;
+  incentive: number;
 };
 
-type Application = {
+type StockInput = {
+  taken: string;
+  returned: string;
+};
+
+type Expense = {
   id: string;
-  name: string;
-  runtime: string;
-  status: string;
-  current_version: string | null;
+  note: string;
+  amount: string;
 };
 
-type Deployment = {
+type ProductReport = Product & {
+  taken: number;
+  returned: number;
+  sold: number;
+  sales: number;
+  sellerIncentive: number;
+};
+
+type SavedExpense = {
+  note: string;
+  amount: number;
+};
+
+type ReportSummary = {
+  totalSold: number;
+  totalSales: number;
+  totalIncentive: number;
+  meal: number;
+  qrisAmount: number;
+  expenseTotal: number;
+  grossCash: number;
+  sellerTakeHome: number;
+  totalCashDeductions: number;
+  cashToCollect: number;
+};
+
+type SavedReport = {
   id: string;
-  deployment_number: number;
-  status: string;
-  git_commit_sha: string | null;
-  duration_ms: number | null;
+  sellerName: string;
+  saleDate: string;
+  createdAt: string;
+  rows: ProductReport[];
+  expenses: SavedExpense[];
+  summary: ReportSummary;
 };
 
-type DeploymentStep = {
-  id: string;
-  step_order: number;
-  step_type: string;
-  status: string;
-};
+type ActiveView = "calculator" | "history" | "recap";
+type RecapMode = "weekly" | "monthly";
 
-type DeploymentLog = {
-  id: number;
-  level: string;
-  source: string;
-  message: string;
-  metadata: Record<string, unknown>;
-  timestamp: string;
-};
-
-type MainSection = "projects" | "applications" | "deployments" | "monitoring" | "domains" | "settings";
-type AppTab = "overview" | "deployments" | "logs" | "metrics" | "domains" | "environment";
-type LogFilter = "all" | "build" | "system" | "warnings";
-
-const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080/v1";
-const routerBase = process.env.NEXT_PUBLIC_ROUTER_URL ?? "http://localhost:8088";
-
-const navItems: Array<{ key: MainSection; label: string; icon: typeof Server }> = [
-  { key: "projects", label: "Projects", icon: Server },
-  { key: "applications", label: "Applications", icon: Box },
-  { key: "deployments", label: "Deployments", icon: Workflow },
-  { key: "monitoring", label: "Monitoring", icon: Activity },
-  { key: "domains", label: "Domains", icon: Globe2 },
-  { key: "settings", label: "Settings", icon: Settings }
+const products: Product[] = [
+  { id: "lenjer-kecil", name: "Lenjer kecil", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "telor-kecil", name: "Telor kecil", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "adaan", name: "Adaan", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "kulit", name: "Kulit", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "tahu", name: "Tahu", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "keriting", name: "Keriting", group: "Pempek kecil", price: 2500, incentive: 250 },
+  { id: "kapal-selam", name: "Kapal selam besar", group: "Pempek besar", price: 12500, incentive: 1000 },
+  { id: "lenjer-besar", name: "Lenjer besar", group: "Pempek besar", price: 14000, incentive: 1000 }
 ];
 
-const appTabs: Array<{ key: AppTab; label: string }> = [
-  { key: "overview", label: "Overview" },
-  { key: "deployments", label: "Deployments" },
-  { key: "logs", label: "Logs" },
-  { key: "metrics", label: "Metrics" },
-  { key: "domains", label: "Domains" },
-  { key: "environment", label: "Environment" }
-];
+const defaultStock = products.reduce<Record<string, StockInput>>((items, product) => {
+  items[product.id] = { taken: "", returned: "" };
+  return items;
+}, {});
 
-export default function DashboardPage() {
-  const [user, setUser] = useState<User | null>(null);
-  const [project, setProject] = useState<Project | null>(null);
-  const [application, setApplication] = useState<Application | null>(null);
-  const [deployment, setDeployment] = useState<Deployment | null>(null);
-  const [steps, setSteps] = useState<DeploymentStep[]>([]);
-  const [logs, setLogs] = useState<DeploymentLog[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [statusText, setStatusText] = useState("Ready");
-  const [activeSection, setActiveSection] = useState<MainSection>("projects");
-  const [activeTab, setActiveTab] = useState<AppTab>("overview");
-  const [logFilter, setLogFilter] = useState<LogFilter>("all");
-  const pollRef = useRef<number | null>(null);
-  const lastLogIDRef = useRef(0);
+const defaultMealAllowance = "15000";
+const reportsStorageKey = "pempek-setoran-reports-v1";
 
-  const terminal = deployment
-    ? ["success", "failed", "rolled_back", "cancelled"].includes(deployment.status)
-    : false;
+function toNumber(value: string) {
+  const parsed = Number(value.replace(/[^\d]/g, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
-  const deployedUrl = useMemo(() => {
-    if (application?.id) return `${routerBase}/apps/${application.id}`;
-    for (let index = logs.length - 1; index >= 0; index -= 1) {
-      const value = logs[index].metadata?.url;
-      if (typeof value === "string") return value;
-    }
-    return null;
-  }, [application?.id, logs]);
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(value);
+}
 
-  const metrics = useMemo(() => {
-    const successSteps = steps.filter((step) => step.status === "success").length;
-    const progress = steps.length > 0 ? Math.round((successSteps / steps.length) * 100) : 0;
-    const buildLogs = logs.filter((line) => line.source === "build").length;
-    const warnings = logs.filter((line) => line.level === "warn").length;
-    const cpu = deployment ? Math.min(18 + progress * 0.54 + warnings * 2, 96) : 0;
-    const memory = deployment ? Math.min(256 + buildLogs * 11 + progress * 3, 1024) : 0;
-    const network = deployment ? Math.min(4 + Math.round(buildLogs * 0.8), 88) : 0;
-    const disk = deployment ? Math.min(1.2 + buildLogs * 0.07, 9.8) : 0;
+function formatNumber(value: number) {
+  return new Intl.NumberFormat("id-ID").format(value);
+}
 
-    return {
-      progress,
-      buildLogs,
-      warnings,
-      cpu: Math.round(cpu),
-      memory: Math.round(memory),
-      network,
-      disk: disk.toFixed(1),
-      duration: deployment?.duration_ms ? `${(deployment.duration_ms / 1000).toFixed(1)}s` : "-"
-    };
-  }, [deployment, logs, steps]);
+function parseStoredReports(value: string | null): SavedReport[] {
+  if (!value) return [];
 
-  const filteredLogs = useMemo(() => {
-    if (logFilter === "build") return logs.filter((line) => line.source === "build");
-    if (logFilter === "system") return logs.filter((line) => line.source !== "build");
-    if (logFilter === "warnings") return logs.filter((line) => line.level === "warn" || line.level === "error");
-    return logs;
-  }, [logFilter, logs]);
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
-  const appName = application?.name ?? "api";
-  const projectName = project?.name ?? "warung-api";
-  const health = deployment?.status === "success" ? "Healthy" : deployment ? deployment.status : "Not deployed";
-  const commit = deployment?.git_commit_sha ?? "dev-local";
+function addDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function toDateKey(date: Date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function getWeekRange(anchorDate: string) {
+  const date = new Date(`${anchorDate}T00:00:00`);
+  const day = date.getDay() || 7;
+  const start = addDays(date, 1 - day);
+  const end = addDays(start, 6);
+
+  return {
+    start: toDateKey(start),
+    end: toDateKey(end),
+    label: `${toDateKey(start)} sampai ${toDateKey(end)}`
+  };
+}
+
+function getMonthRange(anchorDate: string) {
+  const date = new Date(`${anchorDate}T00:00:00`);
+  const start = new Date(date.getFullYear(), date.getMonth(), 1);
+  const end = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+
+  return {
+    start: toDateKey(start),
+    end: toDateKey(end),
+    label: start.toLocaleDateString("id-ID", { month: "long", year: "numeric" })
+  };
+}
+
+export default function PempekCalculatorPage() {
+  const [sellerName, setSellerName] = useState("");
+  const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [stock, setStock] = useState(defaultStock);
+  const [qris, setQris] = useState("");
+  const [mealAllowance, setMealAllowance] = useState(defaultMealAllowance);
+  const [expenses, setExpenses] = useState<Expense[]>([{ id: "expense-1", note: "", amount: "" }]);
+  const [reports, setReports] = useState<SavedReport[]>([]);
+  const [activeView, setActiveView] = useState<ActiveView>("calculator");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [recapMode, setRecapMode] = useState<RecapMode>("weekly");
+  const [recapDate, setRecapDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [recapSeller, setRecapSeller] = useState("all");
+  const [saveStatus, setSaveStatus] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+
+    async function loadReports() {
+      const localReports = parseStoredReports(window.localStorage.getItem(reportsStorageKey));
+      setReports(localReports);
+
+      try {
+        const response = await fetch("/api/reports", { cache: "no-store" });
+        if (!response.ok) throw new Error("Failed to load reports");
+
+        const data = (await response.json()) as { reports: SavedReport[] };
+        if (!cancelled) {
+          setReports(data.reports);
+        }
+      } catch {
+        if (!cancelled) {
+          setSaveStatus("Database belum terhubung, sementara memakai data browser ini.");
+        }
+      }
+    }
+
+    loadReports();
+
     return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      cancelled = true;
     };
   }, []);
 
-  async function runDemoFlow() {
-    setBusy(true);
-    setStatusText("Creating demo user");
-    setLogs([]);
-    setSteps([]);
-    setDeployment(null);
-    lastLogIDRef.current = 0;
+  useEffect(() => {
+    window.localStorage.setItem(reportsStorageKey, JSON.stringify(reports));
+  }, [reports]);
+
+  const rows = useMemo(() => {
+    return products.map((product) => {
+      const taken = toNumber(stock[product.id]?.taken ?? "");
+      const returned = toNumber(stock[product.id]?.returned ?? "");
+      const sold = Math.max(taken - returned, 0);
+      return {
+        ...product,
+        taken,
+        returned,
+        sold,
+        sales: sold * product.price,
+        sellerIncentive: sold * product.incentive
+      };
+    });
+  }, [stock]);
+
+  const summary = useMemo(() => {
+    const totalSold = rows.reduce((sum, row) => sum + row.sold, 0);
+    const totalSales = rows.reduce((sum, row) => sum + row.sales, 0);
+    const totalIncentive = rows.reduce((sum, row) => sum + row.sellerIncentive, 0);
+    const meal = toNumber(mealAllowance);
+    const qrisAmount = toNumber(qris);
+    const expenseTotal = expenses.reduce((sum, expense) => sum + toNumber(expense.amount), 0);
+    const grossCash = totalSales - qrisAmount;
+    const sellerTakeHome = totalIncentive + meal;
+    const totalCashDeductions = sellerTakeHome + expenseTotal;
+    const cashToCollect = grossCash - totalCashDeductions;
+
+    return {
+      totalSold,
+      totalSales,
+      totalIncentive,
+      meal,
+      qrisAmount,
+      expenseTotal,
+      grossCash,
+      sellerTakeHome,
+      totalCashDeductions,
+      cashToCollect
+    };
+  }, [expenses, mealAllowance, qris, rows]);
+
+  const sortedReports = useMemo(() => {
+    return [...reports].sort((first, second) => {
+      if (first.saleDate === second.saleDate) return second.createdAt.localeCompare(first.createdAt);
+      return second.saleDate.localeCompare(first.saleDate);
+    });
+  }, [reports]);
+
+  const sellerOptions = useMemo(() => {
+    const names = new Set(reports.map((report) => report.sellerName).filter(Boolean));
+    return Array.from(names).sort((first, second) => first.localeCompare(second));
+  }, [reports]);
+
+  const filteredReports = useMemo(() => {
+    const query = historyQuery.trim().toLowerCase();
+    if (!query) return sortedReports;
+
+    return sortedReports.filter((report) => {
+      return (
+        report.sellerName.toLowerCase().includes(query) ||
+        report.saleDate.includes(query) ||
+        report.summary.cashToCollect.toString().includes(query)
+      );
+    });
+  }, [historyQuery, sortedReports]);
+
+  const recapRange = useMemo(() => {
+    return recapMode === "weekly" ? getWeekRange(recapDate) : getMonthRange(recapDate);
+  }, [recapDate, recapMode]);
+
+  const recapReports = useMemo(() => {
+    return sortedReports.filter((report) => {
+      const inRange = report.saleDate >= recapRange.start && report.saleDate <= recapRange.end;
+      const sellerMatch = recapSeller === "all" || report.sellerName === recapSeller;
+      return inRange && sellerMatch;
+    });
+  }, [recapRange.end, recapRange.start, recapSeller, sortedReports]);
+
+  const recap = useMemo(() => {
+    const totals = recapReports.reduce(
+      (current, report) => ({
+        totalReports: current.totalReports + 1,
+        totalSold: current.totalSold + report.summary.totalSold,
+        totalSales: current.totalSales + report.summary.totalSales,
+        qrisAmount: current.qrisAmount + report.summary.qrisAmount,
+        grossCash: current.grossCash + report.summary.grossCash,
+        totalIncentive: current.totalIncentive + report.summary.totalIncentive,
+        meal: current.meal + report.summary.meal,
+        expenseTotal: current.expenseTotal + report.summary.expenseTotal,
+        sellerTakeHome: current.sellerTakeHome + report.summary.sellerTakeHome,
+        cashToCollect: current.cashToCollect + report.summary.cashToCollect
+      }),
+      {
+        totalReports: 0,
+        totalSold: 0,
+        totalSales: 0,
+        qrisAmount: 0,
+        grossCash: 0,
+        totalIncentive: 0,
+        meal: 0,
+        expenseTotal: 0,
+        sellerTakeHome: 0,
+        cashToCollect: 0
+      }
+    );
+
+    const sellerMap = new Map<string, typeof totals>();
+    recapReports.forEach((report) => {
+      const current = sellerMap.get(report.sellerName) ?? {
+        totalReports: 0,
+        totalSold: 0,
+        totalSales: 0,
+        qrisAmount: 0,
+        grossCash: 0,
+        totalIncentive: 0,
+        meal: 0,
+        expenseTotal: 0,
+        sellerTakeHome: 0,
+        cashToCollect: 0
+      };
+
+      sellerMap.set(report.sellerName, {
+        totalReports: current.totalReports + 1,
+        totalSold: current.totalSold + report.summary.totalSold,
+        totalSales: current.totalSales + report.summary.totalSales,
+        qrisAmount: current.qrisAmount + report.summary.qrisAmount,
+        grossCash: current.grossCash + report.summary.grossCash,
+        totalIncentive: current.totalIncentive + report.summary.totalIncentive,
+        meal: current.meal + report.summary.meal,
+        expenseTotal: current.expenseTotal + report.summary.expenseTotal,
+        sellerTakeHome: current.sellerTakeHome + report.summary.sellerTakeHome,
+        cashToCollect: current.cashToCollect + report.summary.cashToCollect
+      });
+    });
+
+    return {
+      totals,
+      sellers: Array.from(sellerMap.entries()).sort((first, second) => second[1].totalSales - first[1].totalSales)
+    };
+  }, [recapReports]);
+
+  function updateStock(productId: string, field: keyof StockInput, value: string) {
+    setStock((current) => ({
+      ...current,
+      [productId]: {
+        ...current[productId],
+        [field]: value
+      }
+    }));
+  }
+
+  function updateExpense(id: string, field: keyof Omit<Expense, "id">, value: string) {
+    setExpenses((current) =>
+      current.map((expense) => (expense.id === id ? { ...expense, [field]: value } : expense))
+    );
+  }
+
+  function addExpense() {
+    setExpenses((current) => [...current, { id: `expense-${Date.now()}`, note: "", amount: "" }]);
+  }
+
+  function removeExpense(id: string) {
+    setExpenses((current) =>
+      current.length === 1
+        ? [{ id: "expense-1", note: "", amount: "" }]
+        : current.filter((expense) => expense.id !== id)
+    );
+  }
+
+  function resetForm() {
+    setSellerName("");
+    setSaleDate(new Date().toISOString().slice(0, 10));
+    setStock(defaultStock);
+    setQris("");
+    setMealAllowance(defaultMealAllowance);
+    setExpenses([{ id: "expense-1", note: "", amount: "" }]);
+    setSaveStatus("");
+  }
+
+  async function saveReport() {
+    const cleanSellerName = sellerName.trim();
+
+    if (!cleanSellerName) {
+      setSaveStatus("Isi nama penjual dulu sebelum menyimpan.");
+      return;
+    }
+
+    if (summary.totalSold <= 0) {
+      setSaveStatus("Isi stok yang laku dulu sebelum menyimpan.");
+      return;
+    }
+
+    const savedReport: SavedReport = {
+      id: `report-${Date.now()}`,
+      sellerName: cleanSellerName,
+      saleDate,
+      createdAt: new Date().toISOString(),
+      rows,
+      expenses: expenses
+        .map((expense) => ({ note: expense.note.trim(), amount: toNumber(expense.amount) }))
+        .filter((expense) => expense.note || expense.amount > 0),
+      summary
+    };
 
     try {
-      const suffix = Date.now();
-      const register = await api<{ user: User; access_token: string }>("/auth/register", {
+      const response = await fetch("/api/reports", {
         method: "POST",
-        body: {
-          email: `dev+${suffix}@example.com`,
-          password: "SecurePass123",
-          full_name: "Nama Developer",
-          timezone: "Asia/Jakarta"
-        }
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(savedReport)
       });
+      const data = (await response.json()) as { report?: SavedReport; error?: string };
 
-      setUser(register.user);
+      if (!response.ok || !data.report) {
+        throw new Error(data.error ?? "Gagal menyimpan laporan.");
+      }
 
-      setStatusText("Creating project");
-      const createdProject = await api<Project>("/projects", {
-        method: "POST",
-        token: register.access_token,
-        body: {
-          name: `warung-api-${suffix}`,
-          description: "Backend API demo",
-          git_url: "https://github.com/example/warung-api.git",
-          default_branch: "main",
-          deployment_strategy: "rolling"
-        }
-      });
-      setProject(createdProject);
-
-      setStatusText("Creating application");
-      const createdApplication = await api<Application>(`/projects/${createdProject.id}/applications`, {
-        method: "POST",
-        token: register.access_token,
-        body: {
-          name: "api",
-          runtime: "go",
-          build_command: "go build -o server ./cmd/api",
-          start_command: "./server",
-          health_check_path: "/healthz",
-          ports: [{ internal: 8080, external: 80, protocol: "http" }]
-        }
-      });
-      setApplication(createdApplication);
-
-      setStatusText("Triggering deployment");
-      const deploymentDetails = await api<{
-        deployment: Deployment;
-        steps: DeploymentStep[];
-      }>(`/projects/${createdProject.id}/deployments`, {
-        method: "POST",
-        token: register.access_token,
-        body: {
-          application_id: createdApplication.id,
-          branch: "main",
-          commit_sha: "dev-local",
-          commit_message: "Initial dashboard deployment",
-          source_path: "examples/go-hello-app"
-        }
-      });
-
-      setDeployment(deploymentDetails.deployment);
-      setSteps(deploymentDetails.steps);
-      setStatusText("Deployment queued");
-      setActiveSection("applications");
-      setActiveTab("deployments");
-      startPolling(register.access_token, createdProject.id, deploymentDetails.deployment.id);
-    } catch (error) {
-      setStatusText(error instanceof Error ? error.message : "Demo flow failed");
-    } finally {
-      setBusy(false);
+      setReports((current) => [data.report as SavedReport, ...current]);
+      setSaveStatus(`Laporan ${cleanSellerName} tanggal ${saleDate} tersimpan ke database.`);
+      setActiveView("history");
+    } catch {
+      setReports((current) => [savedReport, ...current]);
+      setSaveStatus(`Database gagal dihubungi. Laporan ${cleanSellerName} tersimpan sementara di browser.`);
+      setActiveView("history");
     }
   }
 
-  function startPolling(accessToken: string, projectID: string, deploymentID: string) {
-    if (pollRef.current) window.clearInterval(pollRef.current);
-
-    const poll = async () => {
-      try {
-        const response = await api<{
-          deployment: Deployment;
-          steps: DeploymentStep[];
-          logs: DeploymentLog[];
-          last_id: number;
-          terminal: boolean;
-        }>(`/projects/${projectID}/deployments/${deploymentID}/logs?after_id=${lastLogIDRef.current}`, {
-          token: accessToken
-        });
-
-        setDeployment(response.deployment);
-        setSteps(response.steps);
-        setStatusText(`Deployment ${response.deployment.status}`);
-
-        if (response.logs.length > 0) {
-          setLogs((current) => [...current, ...response.logs]);
-          lastLogIDRef.current = response.last_id;
-        }
-
-        if (response.terminal && pollRef.current) {
-          window.clearInterval(pollRef.current);
-          pollRef.current = null;
-        }
-      } catch (error) {
-        setStatusText(error instanceof Error ? error.message : "Polling failed");
-      }
-    };
-
-    lastLogIDRef.current = 0;
-    void poll();
-    pollRef.current = window.setInterval(poll, 1000);
+  function loadReport(report: SavedReport) {
+    setSellerName(report.sellerName);
+    setSaleDate(report.saleDate);
+    setQris(String(report.summary.qrisAmount || ""));
+    setMealAllowance(String(report.summary.meal || defaultMealAllowance));
+    setStock(
+      products.reduce<Record<string, StockInput>>((items, product) => {
+        const row = report.rows.find((item) => item.id === product.id);
+        items[product.id] = {
+          taken: row?.taken ? String(row.taken) : "",
+          returned: row?.returned ? String(row.returned) : ""
+        };
+        return items;
+      }, {})
+    );
+    setExpenses(
+      report.expenses.length > 0
+        ? report.expenses.map((expense, index) => ({
+            id: `expense-${report.id}-${index}`,
+            note: expense.note,
+            amount: expense.amount ? String(expense.amount) : ""
+          }))
+        : [{ id: "expense-1", note: "", amount: "" }]
+    );
+    setSaveStatus(`Laporan ${report.sellerName} dimuat ke kalkulator.`);
+    setActiveView("calculator");
   }
 
-  function selectSection(section: MainSection) {
-    setActiveSection(section);
-    if (section === "deployments") setActiveTab("deployments");
-    if (section === "monitoring") setActiveTab("metrics");
-    if (section === "domains") setActiveTab("domains");
-    if (section === "settings") setActiveTab("environment");
-    if (section === "applications") setActiveTab("overview");
+  async function deleteReport(reportId: string) {
+    const currentReports = reports;
+    setReports((current) => current.filter((report) => report.id !== reportId));
+
+    try {
+      const response = await fetch(`/api/reports?id=${encodeURIComponent(reportId)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Failed to delete report");
+      setSaveStatus("Laporan berhasil dihapus.");
+    } catch {
+      setReports(currentReports);
+      setSaveStatus("Gagal menghapus dari database. Data dikembalikan.");
+    }
+  }
+
+  async function clearAllReports() {
+    const confirmed = window.confirm("Hapus semua riwayat laporan yang tersimpan di browser ini?");
+    if (!confirmed) return;
+
+    const currentReports = reports;
+    setReports([]);
+
+    try {
+      const response = await fetch("/api/reports?all=true", { method: "DELETE" });
+      if (!response.ok) throw new Error("Failed to delete all reports");
+      setSaveStatus("Semua laporan berhasil dihapus.");
+    } catch {
+      setReports(currentReports);
+      setSaveStatus("Gagal menghapus semua laporan dari database. Data dikembalikan.");
+    }
   }
 
   return (
-    <main className="opsShell">
-      <aside className="opsSidebar">
-        <div className="brandBlock">
-          <div className="brandMark">
-            <Rocket size={18} />
-          </div>
+    <main className="appShell">
+      <section className="topBar" aria-label="Ringkasan aplikasi">
+        <div className="brand">
+          <span className="brandIcon">
+            <Bike size={24} />
+          </span>
           <div>
-            <strong>PaaS ID</strong>
-            <span>Self-hosted cloud</span>
+            <h1>Kalkulator Setoran Pempek Keliling</h1>
+            <p>Hitung penjualan, insentif, uang makan, QRIS, dan uang cash yang perlu disetor.</p>
           </div>
         </div>
+        <div className="topActions">
+          <button className="primaryButton" type="button" onClick={saveReport}>
+            <Save size={18} />
+            Simpan laporan
+          </button>
+          <button className="iconButton" type="button" onClick={() => window.print()} aria-label="Cetak laporan">
+            <Printer size={18} />
+          </button>
+          <button className="iconButton" type="button" onClick={resetForm} aria-label="Reset hitungan">
+            <RefreshCcw size={18} />
+          </button>
+        </div>
+      </section>
 
-        <button className="environmentCard" onClick={() => setActiveSection("projects")}>
-          <span>Environment</span>
-          <strong>Local Docker</strong>
-          <small>1 server · Jakarta dev</small>
+      <nav className="viewTabs" aria-label="Menu laporan">
+        <button className={activeView === "calculator" ? "active" : ""} type="button" onClick={() => setActiveView("calculator")}>
+          <Calculator size={17} />
+          Kalkulator
         </button>
+        <button className={activeView === "history" ? "active" : ""} type="button" onClick={() => setActiveView("history")}>
+          <History size={17} />
+          Riwayat
+        </button>
+        <button className={activeView === "recap" ? "active" : ""} type="button" onClick={() => setActiveView("recap")}>
+          <BarChart3 size={17} />
+          Rekap
+        </button>
+      </nav>
 
-        <nav className="sideNav" aria-label="Workspace navigation">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                className={activeSection === item.key ? "active" : ""}
-                key={item.key}
-                onClick={() => selectSection(item.key)}
-              >
-                <Icon size={17} />
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
+      {saveStatus ? <p className="statusNote">{saveStatus}</p> : null}
 
-        <div className="serverMini">
-          <div>
-            <span className="statusDot" />
-            <strong>local-worker-01</strong>
-          </div>
-          <small>{statusText}</small>
-        </div>
-      </aside>
+      {activeView === "calculator" ? (
+        <>
+          <section className="summaryGrid" aria-label="Hasil utama">
+            <article className="heroResult">
+              <span>Yang diminta dari penjual</span>
+              <strong className={summary.cashToCollect < 0 ? "negativeText" : ""}>
+                {formatCurrency(summary.cashToCollect)}
+              </strong>
+              <p>
+                Rumus: total penjualan - QRIS - insentif - uang makan - pengeluaran tengah jalan.
+              </p>
+            </article>
+            <MetricCard icon={ReceiptText} label="Total penjualan" value={formatCurrency(summary.totalSales)} />
+            <MetricCard icon={CreditCard} label="QRIS masuk" value={formatCurrency(summary.qrisAmount)} />
+            <MetricCard icon={WalletCards} label="Cash sebelum potongan" value={formatCurrency(summary.grossCash)} />
+            <MetricCard icon={CircleDollarSign} label="Diterima penjual" value={formatCurrency(summary.sellerTakeHome)} />
+          </section>
 
-      <section className="opsWorkspace">
-        <header className="workspaceHeader">
-          <div>
-            <div className="breadcrumb">
-              <span>Local</span>
-              <ChevronRight size={14} />
-              <span>{projectName}</span>
-              <ChevronRight size={14} />
-              <strong>{appName}</strong>
-            </div>
-            <h1>{sectionTitle(activeSection, activeTab)}</h1>
-          </div>
-          <div className="headerActions">
-            <StatusBadge status={deployment?.status ?? "idle"} label={health} />
-            {deployedUrl ? (
-              <a className="iconButton" href={deployedUrl} target="_blank">
-                <ExternalLink size={16} />
-                Open
-              </a>
-            ) : null}
-            {activeSection === "projects" ? null : (
-              <button className="deployButton" disabled={busy} onClick={runDemoFlow}>
-                <Play size={15} />
-                {busy ? "Deploying..." : "Deploy"}
-              </button>
-            )}
-          </div>
-        </header>
-
-        {activeSection === "projects" ? (
-          <ProjectHome
-            appName={appName}
-            application={application}
-            deployedUrl={deployedUrl}
-            deployment={deployment}
-            metrics={metrics}
-            project={project}
-            projectName={projectName}
-            runDemoFlow={runDemoFlow}
-            selectSection={selectSection}
-            setActiveTab={setActiveTab}
-          />
-        ) : (
-          <section className="consoleBoard">
-            <ResourceExplorer
-              activeSection={activeSection}
-              appName={appName}
-              deployedUrl={deployedUrl}
-              deployment={deployment}
-              projectName={projectName}
-              selectSection={selectSection}
-              setActiveTab={setActiveTab}
-              statusText={statusText}
-            />
-
-            <section className="detailPane">
-              <div className="detailHeader">
-                <div className="serviceIdentity compact">
-                  <div className="serviceIcon">
-                    <Package size={21} />
-                  </div>
-                  <div>
-                    <div className="serviceLine">
-                      <h2>{appName}</h2>
-                      <StatusBadge status={application?.status ?? "idle"} label={application?.status ?? "idle"} />
-                    </div>
-                    <p>{project?.description ?? "Go API service deployed through the local worker and router."}</p>
-                  </div>
-                </div>
-                <div className="compactFacts">
-                  <MiniStat label="Runtime" value={application?.runtime ?? "go"} />
-                  <MiniStat label="Branch" value="main" />
-                  <MiniStat label="Commit" value={commit} />
-                  <MiniStat label="Route" value={deployedUrl ? "active" : "pending"} />
-                </div>
+          <section className="workGrid">
+            <div className="leftStack">
+              <section className="panel">
+            <div className="panelHeader">
+              <div>
+                <h2>Data Harian</h2>
+                <p>Isi nama, tanggal, dan nominal QRIS yang masuk.</p>
               </div>
+              <Calculator size={20} />
+            </div>
+            <div className="formGrid">
+              <label>
+                Nama penjual
+                <input value={sellerName} onChange={(event) => setSellerName(event.target.value)} placeholder="Contoh: Andi" />
+              </label>
+              <label>
+                Tanggal jualan
+                <input type="date" value={saleDate} onChange={(event) => setSaleDate(event.target.value)} />
+              </label>
+              <label>
+                Uang QRIS
+                <input
+                  inputMode="numeric"
+                  value={qris}
+                  onChange={(event) => setQris(event.target.value)}
+                  placeholder="0"
+                />
+              </label>
+              <label>
+                Uang makan
+                <input
+                  inputMode="numeric"
+                  value={mealAllowance}
+                  onChange={(event) => setMealAllowance(event.target.value)}
+                  placeholder="15000"
+                />
+              </label>
+            </div>
+          </section>
 
-              {activeSection === "applications" ? (
-                <>
-                  <nav className="detailTabs" aria-label="Application sections">
-                    {appTabs.map((tab) => (
-                      <button
-                        className={activeTab === tab.key ? "active" : ""}
-                        key={tab.key}
-                        onClick={() => setActiveTab(tab.key)}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </nav>
-                  <ApplicationTab
-                    activeTab={activeTab}
-                    application={application}
-                    deployedUrl={deployedUrl}
-                    deployment={deployment}
-                    filteredLogs={filteredLogs}
-                    logFilter={logFilter}
-                    logs={logs}
-                    metrics={metrics}
-                    project={project}
-                    setLogFilter={setLogFilter}
-                    steps={steps}
-                    terminal={terminal}
+          <section className="panel">
+            <div className="panelHeader">
+              <div>
+                <h2>Pengeluaran Opsional</h2>
+                <p>Untuk belanja timun, plastik, bensin, atau kebutuhan kecil saat jualan.</p>
+              </div>
+              <button className="smallButton" type="button" onClick={addExpense}>
+                <Plus size={16} />
+                Tambah
+              </button>
+            </div>
+            <div className="expenseList">
+              {expenses.map((expense) => (
+                <div className="expenseRow" key={expense.id}>
+                  <input
+                    value={expense.note}
+                    onChange={(event) => updateExpense(expense.id, "note", event.target.value)}
+                    placeholder="Contoh: beli timun"
                   />
-                </>
-              ) : null}
+                  <input
+                    inputMode="numeric"
+                    value={expense.amount}
+                    onChange={(event) => updateExpense(expense.id, "amount", event.target.value)}
+                    placeholder="0"
+                  />
+                  <button type="button" onClick={() => removeExpense(expense.id)} aria-label="Hapus pengeluaran">
+                    <MinusCircle size={18} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+            </div>
 
-              {activeSection === "deployments" ? (
-                <DeploymentsPanel deployment={deployment} logs={logs} steps={steps} terminal={terminal} />
-              ) : null}
-              {activeSection === "monitoring" ? <MetricsPanel metrics={metrics} /> : null}
-              {activeSection === "domains" ? <DomainsPanel application={application} deployedUrl={deployedUrl} /> : null}
-              {activeSection === "settings" ? <EnvironmentPanel application={application} /> : null}
+            <section className="panel stockPanel">
+          <div className="panelHeader">
+            <div>
+              <h2>Stok Pempek</h2>
+              <p>Masukkan jumlah yang dibawa dan sisa yang dikembalikan.</p>
+            </div>
+            <ClipboardList size={20} />
+          </div>
+          <div className="stockTable" role="table" aria-label="Tabel stok pempek">
+            <div className="stockHead" role="row">
+              <span>Jenis</span>
+              <span>Ambil</span>
+              <span>Sisa</span>
+              <span>Laku</span>
+              <span>Penjualan</span>
+              <span>Insentif</span>
+            </div>
+            {rows.map((row) => (
+              <div className="stockRow" role="row" key={row.id}>
+                <div>
+                  <strong>{row.name}</strong>
+                  <small>
+                    {row.group} · jual {formatCurrency(row.price)} · komisi {formatCurrency(row.incentive)}/pcs
+                  </small>
+                </div>
+                <label className="tableField">
+                  <span>Ambil</span>
+                  <input
+                    inputMode="numeric"
+                    value={stock[row.id].taken}
+                    onChange={(event) => updateStock(row.id, "taken", event.target.value)}
+                    aria-label={`Jumlah ambil ${row.name}`}
+                  />
+                </label>
+                <label className="tableField">
+                  <span>Sisa</span>
+                  <input
+                    inputMode="numeric"
+                    value={stock[row.id].returned}
+                    onChange={(event) => updateStock(row.id, "returned", event.target.value)}
+                    aria-label={`Jumlah sisa ${row.name}`}
+                  />
+                </label>
+                <span className="tableResult">
+                  <small>Laku</small>
+                  <strong className="soldPill">{formatNumber(row.sold)}</strong>
+                </span>
+                <span className="tableResult">
+                  <small>Penjualan</small>
+                  <strong>{formatCurrency(row.sales)}</strong>
+                </span>
+                <span className="tableResult">
+                  <small>Insentif</small>
+                  <strong>{formatCurrency(row.sellerIncentive)}</strong>
+                </span>
+              </div>
+            ))}
+          </div>
             </section>
           </section>
-        )}
-      </section>
+
+          <section className="detailGrid">
+            <article className="panel">
+          <div className="panelHeader">
+            <div>
+              <h2>Rincian Potongan Cash</h2>
+              <p>Ini yang menjelaskan uang cash berkurang untuk apa saja.</p>
+            </div>
+          </div>
+          <div className="breakdown">
+            <BreakdownLine label="Total penjualan semua pempek" value={summary.totalSales} />
+            <BreakdownLine label="Dikurangi uang QRIS" value={-summary.qrisAmount} />
+            <BreakdownLine label="Cash perkiraan sebelum potongan" value={summary.grossCash} strong />
+            <BreakdownLine label="Dikurangi insentif penjual" value={-summary.totalIncentive} />
+            <BreakdownLine label="Dikurangi uang makan" value={-summary.meal} />
+            <BreakdownLine label="Dikurangi pengeluaran tengah jalan" value={-summary.expenseTotal} />
+            <BreakdownLine label="Cash yang harus disetor" value={summary.cashToCollect} final />
+          </div>
+            </article>
+
+            <article className="panel">
+          <div className="panelHeader">
+            <div>
+              <h2>Bagian Penjual</h2>
+              <p>Nominal yang sudah boleh diambil dari uang cash hari itu.</p>
+            </div>
+          </div>
+          <div className="sellerCard">
+            <div>
+              <span>Nama</span>
+              <strong>{sellerName || "Belum diisi"}</strong>
+            </div>
+            <div>
+              <span>Tanggal</span>
+              <strong>{saleDate}</strong>
+            </div>
+            <div>
+              <span>Total pcs laku</span>
+              <strong>{formatNumber(summary.totalSold)} pcs</strong>
+            </div>
+            <div>
+              <span>Insentif per pcs</span>
+              <strong>{formatCurrency(summary.totalIncentive)}</strong>
+            </div>
+            <div>
+              <span>Uang makan</span>
+              <strong>{formatCurrency(summary.meal)}</strong>
+            </div>
+            <div className="sellerTotal">
+              <span>Total diterima penjual</span>
+              <strong>{formatCurrency(summary.sellerTakeHome)}</strong>
+            </div>
+          </div>
+            </article>
+          </section>
+        </>
+      ) : null}
+
+      {activeView === "history" ? (
+        <HistoryView
+          reports={filteredReports}
+          query={historyQuery}
+          totalReports={reports.length}
+          onQueryChange={setHistoryQuery}
+          onLoadReport={loadReport}
+          onDeleteReport={deleteReport}
+          onClearAll={clearAllReports}
+        />
+      ) : null}
+
+      {activeView === "recap" ? (
+        <RecapView
+          mode={recapMode}
+          date={recapDate}
+          seller={recapSeller}
+          sellerOptions={sellerOptions}
+          rangeLabel={recapRange.label}
+          reports={recapReports}
+          recap={recap}
+          onModeChange={setRecapMode}
+          onDateChange={setRecapDate}
+          onSellerChange={setRecapSeller}
+        />
+      ) : null}
     </main>
   );
 }
 
-function ProjectHome({
-  appName,
-  application,
-  deployedUrl,
-  deployment,
-  metrics,
-  project,
-  projectName,
-  runDemoFlow,
-  selectSection,
-  setActiveTab
+function MetricCard({
+  icon: Icon,
+  label,
+  value
 }: {
-  appName: string;
-  application: Application | null;
-  deployedUrl: string | null;
-  deployment: Deployment | null;
-  metrics: ReturnType<typeof useDeploymentMetricsShape>;
-  project: Project | null;
-  projectName: string;
-  runDemoFlow: () => void;
-  selectSection: (section: MainSection) => void;
-  setActiveTab: (tab: AppTab) => void;
+  icon: typeof Bike;
+  label: string;
+  value: string;
 }) {
-  function openApp(tab: AppTab = "overview") {
-    selectSection("applications");
-    setActiveTab(tab);
-  }
-
   return (
-    <section className="coolifyHome">
-      <div className="projectHero">
+    <article className="metricCard">
+      <Icon size={20} />
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </article>
+  );
+}
+
+function HistoryView({
+  reports,
+  query,
+  totalReports,
+  onQueryChange,
+  onLoadReport,
+  onDeleteReport,
+  onClearAll
+}: {
+  reports: SavedReport[];
+  query: string;
+  totalReports: number;
+  onQueryChange: (value: string) => void;
+  onLoadReport: (report: SavedReport) => void;
+  onDeleteReport: (reportId: string) => void;
+  onClearAll: () => void;
+}) {
+  return (
+    <section className="panel historyPanel">
+      <div className="panelHeader historyHeader">
         <div>
-          <span className="cardKicker">Project</span>
-          <h2>{projectName}</h2>
-          <p>{project?.description ?? "Local project containing application, database, routing, and worker resources."}</p>
+          <h2>Riwayat Laporan Harian</h2>
+          <p>Daftar setoran yang sudah disimpan dari browser ini.</p>
         </div>
-        <div className="projectActions">
-          {deployedUrl ? (
-            <a className="iconButton" href={deployedUrl} target="_blank">
-              <ExternalLink size={15} />
-              Open app
-            </a>
-          ) : null}
-          <button className="deployButton" onClick={runDemoFlow}>
-            <Play size={15} />
-            New Resource
-          </button>
-        </div>
-      </div>
-
-      <div className="environmentStrip">
-        <MiniStat label="Environment" value="Local Docker" />
-        <MiniStat label="Server" value="local-worker-01" />
-        <MiniStat label="Resources" value="4" />
-        <MiniStat label="Status" value={deployment?.status ?? "idle"} />
-      </div>
-
-      <div className="resourceBoardHeader">
-        <div>
-          <span className="cardKicker">Resources</span>
-          <h3>Applications, databases and routes</h3>
-        </div>
-        <div className="segmented">
-          <button className="active">All</button>
-          <button>Apps</button>
-          <button>Services</button>
-        </div>
-      </div>
-
-      <div className="coolifyResourceGrid">
-        <button className="coolifyResourceCard primary" onClick={() => openApp("overview")}>
-          <div className="resourceCardTop">
-            <div className="serviceIcon small">
-              <Box size={18} />
-            </div>
-            <StatusBadge status={deployment?.status ?? "idle"} label={deployment?.status ?? "idle"} />
-          </div>
-          <strong>{appName}</strong>
-          <span>Application · {application?.runtime ?? "go"} · main</span>
-          <div className="resourceMetaLine">
-            <small>{deployment?.duration_ms ? `${(deployment.duration_ms / 1000).toFixed(1)}s deploy` : "not deployed"}</small>
-            <small>{deployedUrl ? "route active" : "route pending"}</small>
-          </div>
-        </button>
-
-        <button className="coolifyResourceCard" onClick={() => openApp("environment")}>
-          <div className="resourceCardTop">
-            <div className="serviceIcon small neutral">
-              <Database size={18} />
-            </div>
-            <StatusBadge status="active" label="running" />
-          </div>
-          <strong>postgres-dev</strong>
-          <span>Database · PostgreSQL · port 15432</span>
-          <div className="resourceMetaLine">
-            <small>local volume</small>
-            <small>managed dependency</small>
-          </div>
-        </button>
-
-        <button className="coolifyResourceCard" onClick={() => selectSection("domains")}>
-          <div className="resourceCardTop">
-            <div className="serviceIcon small neutral">
-              <Globe2 size={18} />
-            </div>
-            <StatusBadge status={deployedUrl ? "success" : "idle"} label={deployedUrl ? "active" : "pending"} />
-          </div>
-          <strong>local-router</strong>
-          <span>Proxy · generated application URL</span>
-          <div className="resourceMetaLine">
-            <small>{deployedUrl ?? "waiting for app"}</small>
-          </div>
-        </button>
-
-        <button className="coolifyResourceCard" onClick={() => selectSection("monitoring")}>
-          <div className="resourceCardTop">
-            <div className="serviceIcon small neutral">
-              <Activity size={18} />
-            </div>
-            <StatusBadge status="active" label="online" />
-          </div>
-          <strong>local-worker-01</strong>
-          <span>Build server · Docker runner</span>
-          <div className="resourceMetaLine">
-            <small>CPU {metrics.cpu}%</small>
-            <small>Memory {metrics.memory} MB</small>
-          </div>
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function ResourceExplorer({
-  activeSection,
-  appName,
-  deployedUrl,
-  deployment,
-  projectName,
-  selectSection,
-  setActiveTab,
-  statusText
-}: {
-  activeSection: MainSection;
-  appName: string;
-  deployedUrl: string | null;
-  deployment: Deployment | null;
-  projectName: string;
-  selectSection: (section: MainSection) => void;
-  setActiveTab: (tab: AppTab) => void;
-  statusText: string;
-}) {
-  function openApp(tab: AppTab) {
-    selectSection("applications");
-    setActiveTab(tab);
-  }
-
-  return (
-    <aside className="resourceExplorer">
-      <div className="explorerHeader">
-        <span>Resources</span>
-        <strong>{projectName}</strong>
-      </div>
-
-      <div className="explorerGroup">
-        <span className="groupLabel">Applications</span>
-        <button className={activeSection === "applications" ? "resourceItem active" : "resourceItem"} onClick={() => openApp("overview")}>
-          <Box size={16} />
-          <div>
-            <strong>{appName}</strong>
-            <small>Go service · {deployment?.status ?? "idle"}</small>
-          </div>
-        </button>
-        <button className="resourceItem ghost" onClick={() => openApp("logs")}>
-          <TerminalSquare size={16} />
-          <div>
-            <strong>Runtime logs</strong>
-            <small>Build and worker output</small>
-          </div>
+        <button className="dangerButton" type="button" onClick={onClearAll} disabled={totalReports === 0}>
+          <Trash2 size={16} />
+          Hapus semua
         </button>
       </div>
 
-      <div className="explorerGroup">
-        <span className="groupLabel">Infrastructure</span>
-        <button className={activeSection === "monitoring" ? "resourceItem active" : "resourceItem"} onClick={() => selectSection("monitoring")}>
-          <Activity size={16} />
-          <div>
-            <strong>local-worker-01</strong>
-            <small>{statusText}</small>
-          </div>
-        </button>
-        <button className="resourceItem ghost" onClick={() => selectSection("settings")}>
-          <Database size={16} />
-          <div>
-            <strong>postgres-dev</strong>
-            <small>managed dependency</small>
-          </div>
-        </button>
+      <div className="searchBox">
+        <Search size={18} />
+        <input
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          placeholder="Cari nama penjual, tanggal, atau nominal"
+        />
       </div>
 
-      <div className="explorerGroup">
-        <span className="groupLabel">Network</span>
-        <button className={activeSection === "domains" ? "resourceItem active" : "resourceItem"} onClick={() => selectSection("domains")}>
-          <Globe2 size={16} />
-          <div>
-            <strong>{deployedUrl ? "Local route ready" : "Route pending"}</strong>
-            <small>{deployedUrl ?? "Deploy to expose app"}</small>
+      <div className="reportList">
+        {reports.length === 0 ? (
+          <div className="emptyState">
+            <History size={28} />
+            <strong>Belum ada laporan</strong>
+            <p>Simpan laporan dari tab Kalkulator, nanti semua setoran harian muncul di sini.</p>
           </div>
-        </button>
-      </div>
+        ) : null}
 
-      <div className="deploySource">
-        <span>Deploy source</span>
-        <strong>examples/go-hello-app</strong>
-        <small>Dockerfile · health check /healthz</small>
-      </div>
-    </aside>
-  );
-}
-
-function ApplicationTab(props: {
-  activeTab: AppTab;
-  application: Application | null;
-  deployedUrl: string | null;
-  deployment: Deployment | null;
-  filteredLogs: DeploymentLog[];
-  logFilter: LogFilter;
-  logs: DeploymentLog[];
-  metrics: ReturnType<typeof useDeploymentMetricsShape>;
-  project: Project | null;
-  setLogFilter: (filter: LogFilter) => void;
-  steps: DeploymentStep[];
-  terminal: boolean;
-}) {
-  if (props.activeTab === "deployments") {
-    return <DeploymentsPanel deployment={props.deployment} logs={props.logs} steps={props.steps} terminal={props.terminal} />;
-  }
-  if (props.activeTab === "logs") {
-    return (
-      <LogsPanel
-        filteredLogs={props.filteredLogs}
-        logFilter={props.logFilter}
-        setLogFilter={props.setLogFilter}
-      />
-    );
-  }
-  if (props.activeTab === "metrics") return <MetricsPanel metrics={props.metrics} />;
-  if (props.activeTab === "domains") return <DomainsPanel application={props.application} deployedUrl={props.deployedUrl} />;
-  if (props.activeTab === "environment") return <EnvironmentPanel application={props.application} />;
-  return (
-    <OverviewPanel
-      application={props.application}
-      deployedUrl={props.deployedUrl}
-      deployment={props.deployment}
-      logs={props.logs}
-      metrics={props.metrics}
-      project={props.project}
-      steps={props.steps}
-    />
-  );
-}
-
-function useDeploymentMetricsShape() {
-  return {
-    progress: 0,
-    buildLogs: 0,
-    warnings: 0,
-    cpu: 0,
-    memory: 0,
-    network: 0,
-    disk: "0.0",
-    duration: "-"
-  };
-}
-
-function OverviewPanel({
-  application,
-  deployedUrl,
-  deployment,
-  logs,
-  metrics,
-  project,
-  steps
-}: {
-  application: Application | null;
-  deployedUrl: string | null;
-  deployment: Deployment | null;
-  logs: DeploymentLog[];
-  metrics: ReturnType<typeof useDeploymentMetricsShape>;
-  project: Project | null;
-  steps: DeploymentStep[];
-}) {
-  return (
-    <section className="contentGrid">
-      <div className="stack">
-        <div className="card serviceCard">
-          <div className="cardHeader">
-            <div>
-              <span className="cardKicker">Application</span>
-              <h3>{application?.name ?? "api"}</h3>
-            </div>
-            <StatusBadge status={deployment?.status ?? "idle"} label={deployment?.status ?? "idle"} />
-          </div>
-          <div className="serviceMetaGrid">
-            <MetaItem label="Project" value={project?.name ?? "warung-api"} />
-            <MetaItem label="Build type" value="Dockerfile" />
-            <MetaItem label="Runtime" value={application?.runtime ?? "go"} />
-            <MetaItem label="Instances" value={deployment?.status === "success" ? "1 running" : "0 running"} />
-            <MetaItem label="Health check" value="/healthz" />
-            <MetaItem label="Port" value="8080 → 80" />
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="cardHeader">
-            <div>
-              <span className="cardKicker">Route</span>
-              <h3>Generated endpoint</h3>
-            </div>
-            <Globe2 size={18} />
-          </div>
-          {deployedUrl ? (
-            <a className="routeBox" href={deployedUrl} target="_blank">
-              {deployedUrl}
-              <ExternalLink size={15} />
-            </a>
-          ) : (
-            <div className="routeBox muted">Deploy once to generate a local route</div>
-          )}
-        </div>
-      </div>
-
-      <div className="stack">
-        <div className="card">
-          <div className="cardHeader">
-            <div>
-              <span className="cardKicker">Current release</span>
-              <h3>{deployment ? `#${deployment.deployment_number}` : "No release yet"}</h3>
-            </div>
-            <span className="duration">{metrics.duration}</span>
-          </div>
-          <ProgressRing value={metrics.progress} />
-          <div className="releaseFacts">
-            <MetaItem label="Commit" value={deployment?.git_commit_sha ?? "dev-local"} />
-            <MetaItem label="Logs" value={`${logs.length} lines`} />
-            <MetaItem label="Pipeline" value={`${steps.length || 6} steps`} />
-          </div>
-        </div>
-
-        <div className="resourceGrid">
-          <ResourceCard icon={Activity} label="CPU" value={`${metrics.cpu}%`} />
-          <ResourceCard icon={Database} label="Memory" value={`${metrics.memory} MB`} />
-          <ResourceCard icon={Network} label="Network" value={`${metrics.network} req/min`} />
-          <ResourceCard icon={HardDrive} label="Disk" value={`${metrics.disk} GB`} />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function ProjectsSection({
-  application,
-  deployedUrl,
-  deployment,
-  project
-}: {
-  application: Application | null;
-  deployedUrl: string | null;
-  deployment: Deployment | null;
-  project: Project | null;
-}) {
-  return (
-    <section className="stack">
-      <div className="sectionTitleRow">
-        <div>
-          <span className="cardKicker">Workspace</span>
-          <h2>Projects</h2>
-        </div>
-        <span className="softPill">1 project</span>
-      </div>
-      <div className="projectGrid">
-        <div className="projectCard">
-          <div className="projectIcon">
-            <Server size={20} />
-          </div>
-          <div>
-            <h3>{project?.name ?? "warung-api"}</h3>
-            <p>{project?.description ?? "Backend API demo with one Go application."}</p>
-          </div>
-          <div className="projectMeta">
-            <StatusBadge status={deployment?.status ?? "idle"} label={deployment?.status ?? "idle"} />
-            <span>{application?.name ?? "api"}</span>
-            <span>{deployedUrl ? "Route ready" : "Route pending"}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function DeploymentsPanel({
-  deployment,
-  logs,
-  steps,
-  terminal
-}: {
-  deployment: Deployment | null;
-  logs: DeploymentLog[];
-  steps: DeploymentStep[];
-  terminal: boolean;
-}) {
-  return (
-    <section className="contentGrid">
-      <div className="card">
-        <div className="cardHeader">
-          <div>
-            <span className="cardKicker">Release timeline</span>
-            <h3>{deployment ? `Deployment #${deployment.deployment_number}` : "Waiting for deployment"}</h3>
-          </div>
-          <StatusBadge status={deployment?.status ?? "idle"} label={terminal ? "complete" : deployment?.status ?? "idle"} />
-        </div>
-        <div className="timeline">
-          {(steps.length ? steps : fallbackSteps()).map((step) => (
-            <div className="timelineItem" key={step.id}>
-              <StepIcon status={step.status} />
+        {reports.map((report) => (
+          <article className="reportCard" key={report.id}>
+            <div className="reportTitle">
               <div>
-                <strong>{step.step_type}</strong>
-                <span>{step.status}</span>
+                <strong>{report.sellerName}</strong>
+                <span>{report.saleDate}</span>
               </div>
+              <strong>{formatCurrency(report.summary.cashToCollect)}</strong>
             </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="stack">
-        <div className="card">
-          <div className="cardHeader">
-            <div>
-              <span className="cardKicker">Release details</span>
-              <h3>{deployment?.git_commit_sha ?? "dev-local"}</h3>
+            <div className="reportStats">
+              <span>{formatNumber(report.summary.totalSold)} pcs laku</span>
+              <span>Omzet {formatCurrency(report.summary.totalSales)}</span>
+              <span>QRIS {formatCurrency(report.summary.qrisAmount)}</span>
+              <span>Penjual {formatCurrency(report.summary.sellerTakeHome)}</span>
             </div>
-            <TerminalSquare size={18} />
-          </div>
-          <div className="metaList">
-            <MetaItem label="Branch" value="main" />
-            <MetaItem label="Duration" value={deployment?.duration_ms ? `${(deployment.duration_ms / 1000).toFixed(1)}s` : "-"} />
-            <MetaItem label="Log lines" value={String(logs.length)} />
-            <MetaItem label="Strategy" value="Rolling" />
-          </div>
-        </div>
-        <div className="card terminalCard">
-          <div className="cardHeader compact">
-            <span className="cardKicker">Build output</span>
-            <span className="softPill">{logs.length} lines</span>
-          </div>
-          <LogList logs={logs.slice(-9)} />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function LogsPanel({
-  filteredLogs,
-  logFilter,
-  setLogFilter
-}: {
-  filteredLogs: DeploymentLog[];
-  logFilter: LogFilter;
-  setLogFilter: (filter: LogFilter) => void;
-}) {
-  const filters: Array<{ key: LogFilter; label: string }> = [
-    { key: "all", label: "All" },
-    { key: "build", label: "Build" },
-    { key: "system", label: "System" },
-    { key: "warnings", label: "Warnings" }
-  ];
-
-  return (
-    <section className="card terminalCard full">
-      <div className="cardHeader">
-        <div>
-          <span className="cardKicker">Runtime logs</span>
-          <h3>Live terminal</h3>
-        </div>
-        <div className="segmented">
-          {filters.map((filter) => (
-            <button
-              className={logFilter === filter.key ? "active" : ""}
-              key={filter.key}
-              onClick={() => setLogFilter(filter.key)}
-            >
-              {filter.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <LogList logs={filteredLogs} />
-    </section>
-  );
-}
-
-function MetricsPanel({ metrics }: { metrics: ReturnType<typeof useDeploymentMetricsShape> }) {
-  return (
-    <section className="stack">
-      <div className="resourceGrid four">
-        <ResourceCard icon={Activity} label="CPU" value={`${metrics.cpu}%`} />
-        <ResourceCard icon={Database} label="Memory" value={`${metrics.memory} MB`} />
-        <ResourceCard icon={Network} label="Network" value={`${metrics.network} req/min`} />
-        <ResourceCard icon={HardDrive} label="Disk" value={`${metrics.disk} GB`} />
-      </div>
-      <div className="metricsGrid">
-        <MetricChart label="CPU usage" value={metrics.cpu} unit="%" />
-        <MetricChart label="Memory pressure" value={Math.min(Math.round((metrics.memory / 1024) * 100), 100)} unit="%" />
-        <MetricChart label="Deployment progress" value={metrics.progress} unit="%" />
-        <MetricChart label="Warning pressure" value={Math.min(metrics.warnings * 14, 100)} unit="%" />
-      </div>
-    </section>
-  );
-}
-
-function DomainsPanel({ application, deployedUrl }: { application: Application | null; deployedUrl: string | null }) {
-  return (
-    <section className="contentGrid">
-      <div className="card">
-        <div className="cardHeader">
-          <div>
-            <span className="cardKicker">Domains</span>
-            <h3>Routes</h3>
-          </div>
-          <Globe2 size={18} />
-        </div>
-        <div className="domainTable">
-          <div className="domainRow">
-            <div>
-              <strong>{application ? `${application.name}.local` : "api.local"}</strong>
-              <span>Generated development route</span>
+            <div className="reportActions">
+              <button className="smallButton" type="button" onClick={() => onLoadReport(report)}>
+                <ReceiptText size={16} />
+                Muat ke kalkulator
+              </button>
+              <button className="dangerIconButton" type="button" onClick={() => onDeleteReport(report.id)} aria-label="Hapus laporan">
+                <Trash2 size={16} />
+              </button>
             </div>
-            <StatusBadge status={deployedUrl ? "success" : "idle"} label={deployedUrl ? "active" : "pending"} />
-            {deployedUrl ? (
-              <a href={deployedUrl} target="_blank">
-                Open <ExternalLink size={13} />
-              </a>
-            ) : (
-              <span>Waiting</span>
-            )}
-          </div>
-          <div className="domainRow dimmed">
-            <div>
-              <strong>api.paas-id.dev</strong>
-              <span>Custom domain placeholder</span>
-            </div>
-            <StatusBadge status="idle" label="next phase" />
-            <span>DNS required</span>
-          </div>
-        </div>
-      </div>
-      <div className="card">
-        <div className="cardHeader">
-          <div>
-            <span className="cardKicker">SSL</span>
-            <h3>Certificate status</h3>
-          </div>
-          <Lock size={18} />
-        </div>
-        <div className="metaList">
-          <MetaItem label="Local HTTP" value="Enabled" />
-          <MetaItem label="TLS automation" value="Planned" />
-          <MetaItem label="Provider" value="Traefik-compatible" />
-          <MetaItem label="Renewal" value="Automatic later" />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function EnvironmentPanel({ application }: { application: Application | null }) {
-  return (
-    <section className="contentGrid">
-      <div className="card">
-        <div className="cardHeader">
-          <div>
-            <span className="cardKicker">Build configuration</span>
-            <h3>Runtime settings</h3>
-          </div>
-          <Settings size={18} />
-        </div>
-        <div className="metaList">
-          <MetaItem label="Runtime" value={application?.runtime ?? "go"} />
-          <MetaItem label="Build command" value="go build -o server ./cmd/api" />
-          <MetaItem label="Start command" value="./server" />
-          <MetaItem label="Health check" value="/healthz" />
-          <MetaItem label="Internal port" value="8080" />
-        </div>
-      </div>
-      <div className="card">
-        <div className="cardHeader">
-          <div>
-            <span className="cardKicker">Environment</span>
-            <h3>Variables</h3>
-          </div>
-          <KeyRound size={18} />
-        </div>
-        <div className="envTable">
-          <EnvRow name="APP_ENV" value="local" />
-          <EnvRow name="PORT" value="8080" />
-          <EnvRow name="DATABASE_URL" value="encrypted" secret />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function MiniStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="miniStat">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function MetaItem({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="metaItem">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function ResourceCard({ icon: Icon, label, value }: { icon: typeof Activity; label: string; value: string }) {
-  return (
-    <div className="resourceCard">
-      <Icon size={17} />
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function MetricChart({ label, unit, value }: { label: string; unit: string; value: number }) {
-  const bars = [28, 42, 37, 55, 49, 63, Math.max(value, 8)];
-  return (
-    <div className="card metricChart">
-      <div className="cardHeader compact">
-        <span className="cardKicker">{label}</span>
-        <strong>{value}{unit}</strong>
-      </div>
-      <div className="sparkBars">
-        {bars.map((bar, index) => (
-          <span key={`${label}-${index}`} style={{ height: `${bar}%` }} />
+          </article>
         ))}
       </div>
-    </div>
+    </section>
   );
 }
 
-function ProgressRing({ value }: { value: number }) {
+function RecapView({
+  mode,
+  date,
+  seller,
+  sellerOptions,
+  rangeLabel,
+  reports,
+  recap,
+  onModeChange,
+  onDateChange,
+  onSellerChange
+}: {
+  mode: RecapMode;
+  date: string;
+  seller: string;
+  sellerOptions: string[];
+  rangeLabel: string;
+  reports: SavedReport[];
+  recap: {
+    totals: {
+      totalReports: number;
+      totalSold: number;
+      totalSales: number;
+      qrisAmount: number;
+      grossCash: number;
+      totalIncentive: number;
+      meal: number;
+      expenseTotal: number;
+      sellerTakeHome: number;
+      cashToCollect: number;
+    };
+    sellers: Array<
+      [
+        string,
+        {
+          totalReports: number;
+          totalSold: number;
+          totalSales: number;
+          qrisAmount: number;
+          grossCash: number;
+          totalIncentive: number;
+          meal: number;
+          expenseTotal: number;
+          sellerTakeHome: number;
+          cashToCollect: number;
+        }
+      ]
+    >;
+  };
+  onModeChange: (value: RecapMode) => void;
+  onDateChange: (value: string) => void;
+  onSellerChange: (value: string) => void;
+}) {
   return (
-    <div className="progressBlock">
-      <div className="progressTrack">
-        <div className="progressFill" style={{ width: `${value}%` }} />
-      </div>
-      <span>{value}% pipeline complete</span>
-    </div>
+    <section className="recapStack">
+      <section className="panel">
+        <div className="panelHeader">
+          <div>
+            <h2>Rekap Mingguan / Bulanan</h2>
+            <p>Pilih periode dan penjual untuk melihat total omzet, insentif, QRIS, dan setoran.</p>
+          </div>
+          <BarChart3 size={20} />
+        </div>
+        <div className="recapControls">
+          <div className="segmentedControl">
+            <button className={mode === "weekly" ? "active" : ""} type="button" onClick={() => onModeChange("weekly")}>
+              Mingguan
+            </button>
+            <button className={mode === "monthly" ? "active" : ""} type="button" onClick={() => onModeChange("monthly")}>
+              Bulanan
+            </button>
+          </div>
+          <label>
+            Tanggal patokan
+            <input type="date" value={date} onChange={(event) => onDateChange(event.target.value)} />
+          </label>
+          <label>
+            Penjual
+            <select value={seller} onChange={(event) => onSellerChange(event.target.value)}>
+              <option value="all">Semua penjual</option>
+              {sellerOptions.map((sellerName) => (
+                <option value={sellerName} key={sellerName}>
+                  {sellerName}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="periodNote">
+          Periode: <strong>{rangeLabel}</strong> · {reports.length} laporan
+        </p>
+      </section>
+
+      <section className="summaryGrid recapSummary" aria-label="Ringkasan rekap">
+        <article className="heroResult">
+          <span>Total setoran periode</span>
+          <strong>{formatCurrency(recap.totals.cashToCollect)}</strong>
+          <p>Total cash yang seharusnya diterima setelah semua potongan.</p>
+        </article>
+        <MetricCard icon={ReceiptText} label="Total omzet" value={formatCurrency(recap.totals.totalSales)} />
+        <MetricCard icon={CreditCard} label="Total QRIS" value={formatCurrency(recap.totals.qrisAmount)} />
+        <MetricCard icon={UserRound} label="Total untuk penjual" value={formatCurrency(recap.totals.sellerTakeHome)} />
+        <MetricCard icon={CalendarDays} label="Hari laporan" value={`${formatNumber(recap.totals.totalReports)} laporan`} />
+      </section>
+
+      <section className="detailGrid">
+        <article className="panel">
+          <div className="panelHeader">
+            <div>
+              <h2>Rincian Rekap</h2>
+              <p>Total seluruh laporan dalam periode yang dipilih.</p>
+            </div>
+          </div>
+          <div className="breakdown">
+            <BreakdownTextLine label="Total pcs laku" value={`${formatNumber(recap.totals.totalSold)} pcs`} />
+            <BreakdownLine label="Total omzet" value={recap.totals.totalSales} />
+            <BreakdownLine label="Total QRIS" value={-recap.totals.qrisAmount} />
+            <BreakdownLine label="Cash sebelum potongan" value={recap.totals.grossCash} strong />
+            <BreakdownLine label="Total insentif" value={-recap.totals.totalIncentive} />
+            <BreakdownLine label="Total uang makan" value={-recap.totals.meal} />
+            <BreakdownLine label="Total pengeluaran" value={-recap.totals.expenseTotal} />
+            <BreakdownLine label="Total setoran cash" value={recap.totals.cashToCollect} final />
+          </div>
+        </article>
+
+        <article className="panel">
+          <div className="panelHeader">
+            <div>
+              <h2>Per Penjual</h2>
+              <p>Urut dari omzet terbesar di periode ini.</p>
+            </div>
+          </div>
+          <div className="sellerRank">
+            {recap.sellers.length === 0 ? (
+              <div className="emptyState compact">
+                <BarChart3 size={24} />
+                <strong>Belum ada data</strong>
+                <p>Simpan laporan yang masuk periode ini dulu.</p>
+              </div>
+            ) : null}
+            {recap.sellers.map(([sellerName, totals]) => (
+              <div className="sellerRankRow" key={sellerName}>
+                <div>
+                  <strong>{sellerName}</strong>
+                  <span>
+                    {formatNumber(totals.totalSold)} pcs · {totals.totalReports} laporan
+                  </span>
+                </div>
+                <div>
+                  <strong>{formatCurrency(totals.cashToCollect)}</strong>
+                  <span>omzet {formatCurrency(totals.totalSales)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </article>
+      </section>
+    </section>
   );
 }
 
-function EnvRow({ name, secret, value }: { name: string; secret?: boolean; value: string }) {
+function BreakdownLine({
+  label,
+  value,
+  strong = false,
+  final = false
+}: {
+  label: string;
+  value: number;
+  strong?: boolean;
+  final?: boolean;
+}) {
   return (
-    <div className="envRow">
-      <code>{name}</code>
-      <span>{secret ? "••••••••••••" : value}</span>
-      <small>{secret ? "secret" : "plain"}</small>
+    <div className={`breakdownLine ${strong ? "strong" : ""} ${final ? "final" : ""}`}>
+      <span>{label}</span>
+      <strong className={value < 0 ? "negativeText" : ""}>{formatCurrency(value)}</strong>
     </div>
   );
 }
 
-function StatusBadge({ label, status }: { label: string; status: string }) {
-  const state = status === "success" || status === "active" ? "success" : status === "failed" || status === "error" ? "danger" : status === "idle" ? "muted" : "warning";
-  return <span className={`statusBadge ${state}`}>{label}</span>;
-}
-
-function StepIcon({ status }: { status: string }) {
-  if (status === "success") return <CheckCircle2 className="successIcon" size={18} />;
-  if (status === "failed") return <XCircle className="dangerIcon" size={18} />;
-  return <CircleDashed className="pendingIcon" size={18} />;
-}
-
-function LogList({ logs }: { logs: DeploymentLog[] }) {
+function BreakdownTextLine({
+  label,
+  value
+}: {
+  label: string;
+  value: string;
+}) {
   return (
-    <div className="terminal">
-      {logs.length === 0 ? (
-        <code>$ waiting for deployment logs...</code>
-      ) : (
-        logs.map((line) => (
-          <code className={line.level === "warn" ? "warn" : line.level === "error" ? "error" : ""} key={line.id}>
-            <span>{new Date(line.timestamp).toLocaleTimeString("id-ID")}</span>
-            <b>{line.source}</b>
-            {line.message}
-            {typeof line.metadata?.url === "string" ? ` (${line.metadata.url})` : ""}
-          </code>
-        ))
-      )}
+    <div className="breakdownLine">
+      <span>{label}</span>
+      <strong>{value}</strong>
     </div>
   );
-}
-
-function fallbackSteps(): DeploymentStep[] {
-  return ["clone", "build", "test", "deploy", "verify"].map((step, index) => ({
-    id: `fallback-${step}`,
-    step_order: index + 1,
-    step_type: step,
-    status: "pending"
-  }));
-}
-
-function sectionTitle(section: MainSection, tab: AppTab) {
-  if (section === "applications") {
-    const match = appTabs.find((item) => item.key === tab);
-    return match ? match.label : "Application";
-  }
-  if (section === "monitoring") return "Monitoring";
-  return navItems.find((item) => item.key === section)?.label ?? "Dashboard";
-}
-
-async function api<T>(
-  path: string,
-  options: {
-    method?: string;
-    token?: string;
-    body?: unknown;
-  } = {}
-): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, {
-    method: options.method ?? "GET",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {})
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
-
-  const payload = await response.json();
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? "API request failed");
-  }
-  return payload.data as T;
 }

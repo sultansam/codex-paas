@@ -2,6 +2,48 @@
 
 Starter monorepo untuk platform PaaS developer-first Indonesia: dashboard Next.js, backend Go, deployment worker Go, PostgreSQL, Redis, dan Docker-based local infrastructure.
 
+## Aplikasi Kalkulator Setoran Pempek
+
+App web di `apps/web` sekarang berisi kalkulator setoran pempek keliling yang siap deploy sebagai service Next.js. Data laporan harian disimpan ke PostgreSQL melalui API route Next.js:
+
+- `GET /api/reports` untuk mengambil semua laporan.
+- `POST /api/reports` untuk menyimpan laporan harian.
+- `DELETE /api/reports?id={id}` untuk menghapus satu laporan.
+- `DELETE /api/reports?all=true` untuk menghapus semua laporan.
+- `GET /api/health` untuk health check database.
+
+Schema database ada di `infra/migrations/0004_pempek_reports.sql`. API juga menjalankan `create table if not exists` saat service hidup, jadi deploy pertama tetap bisa membuat tabel otomatis selama user database punya izin `create table`.
+
+### Deploy Zeabur
+
+Set environment variable di service web Zeabur:
+
+```txt
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE
+DATABASE_POOL_MAX=5
+DATABASE_SSL=false
+```
+
+Jangan commit credential database ke repository. Simpan connection string hanya di environment Zeabur.
+
+Rekomendasi build settings untuk service web:
+
+```txt
+Root directory: apps/web
+Install command: npm install
+Build command: npm run build
+Start command: npm run start
+Node.js: >=20.9.0
+```
+
+Jika deploy dari root monorepo, gunakan:
+
+```txt
+Install command: npm install
+Build command: npm --workspace @paas/web run build
+Start command: npm --workspace @paas/web run start
+```
+
 ## Struktur
 
 ```txt
@@ -16,6 +58,13 @@ infra/
 packages/
   shared/     # Shared contracts/types later
 ```
+
+## Architecture Docs
+
+- [`docs/infra-architecture-v1.md`](docs/infra-architecture-v1.md): rencana infra multi-tenant, BuildKit, runtime agent, queue, scheduler, dan blue-green deploy.
+- [`docs/guided-experience-roadmap.md`](docs/guided-experience-roadmap.md): roadmap UX agar user awam bisa deploy tanpa paham Docker/infra.
+- [`docs/api-design.md`](docs/api-design.md): kontrak REST API.
+- [`docs/erd.md`](docs/erd.md): ERD dan schema PostgreSQL.
 
 ## Local Development
 
@@ -130,14 +179,36 @@ curl -s http://localhost:8080/v1/projects/$PROJECT_ID/applications \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
+Preview source detection:
+
+```bash
+curl -s http://localhost:8080/v1/projects/$PROJECT_ID/source-detections \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -d '{"application_id":"'$APPLICATION_ID'","source_path":"examples/go-hello-app"}'
+```
+
+Preview generated build detection without Dockerfile:
+
+```bash
+curl -s http://localhost:8080/v1/projects/$PROJECT_ID/source-detections \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -d '{"application_id":"'$APPLICATION_ID'","source_path":"examples/go-autodetect-app"}'
+```
+
+Source detection intentionally does not read `.env*` files. Environment variables are configured manually or injected from platform-managed services.
+
 Trigger deployment:
 
 ```bash
 curl -s http://localhost:8080/v1/projects/$PROJECT_ID/deployments \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
-  -d '{"application_id":"'$APPLICATION_ID'","branch":"main","commit_sha":"dev-local","commit_message":"Initial deployment"}'
+  -d '{"application_id":"'$APPLICATION_ID'","branch":"main","commit_sha":"dev-local","commit_message":"Initial deployment","source_path":"examples/go-hello-app"}'
 ```
+
+Untuk menguji generated Dockerfile path, ganti `source_path` menjadi `examples/go-autodetect-app`.
 
 View deployment detail:
 
@@ -150,6 +221,22 @@ View deployment logs:
 
 ```bash
 curl -s http://localhost:8080/v1/projects/$PROJECT_ID/deployments/$DEPLOYMENT_ID/logs \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+Register custom domain:
+
+```bash
+curl -s http://localhost:8080/v1/projects/$PROJECT_ID/domains \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -d '{"application_id":"'$APPLICATION_ID'","domain":"api.example.id","validation_method":"dns"}'
+```
+
+Verify custom domain:
+
+```bash
+curl -s -X POST http://localhost:8080/v1/projects/$PROJECT_ID/domains/$DOMAIN_ID/verify \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"paas-indonesia/packages/detection"
 )
 
 type Config struct {
@@ -34,6 +36,8 @@ type deploymentJob struct {
 	ApplicationID string
 	Number        int
 	Metadata      map[string]any
+	Branch        *string
+	ProjectGitURL *string
 	HealthPath    string
 	InternalPort  int
 }
@@ -100,11 +104,12 @@ func (r *Runner) claimNextDeployment(ctx context.Context) (deploymentJob, error)
 	defer tx.Rollback(ctx)
 
 	row := tx.QueryRow(ctx, `
-		SELECT d.id, d.project_id, d.application_id, d.deployment_number, d.metadata,
+		SELECT d.id, d.project_id, d.application_id, d.deployment_number, d.metadata, d.branch, p.git_url,
 			a.health_check_path,
 			COALESCE((a.ports->0->>'internal')::int, 8080) AS internal_port
 		FROM deployments d
 		JOIN applications a ON a.id = d.application_id
+		JOIN projects p ON p.id = d.project_id
 		WHERE d.status = 'pending'
 		ORDER BY d.created_at ASC
 		FOR UPDATE SKIP LOCKED
@@ -112,7 +117,7 @@ func (r *Runner) claimNextDeployment(ctx context.Context) (deploymentJob, error)
 	`)
 
 	var job deploymentJob
-	if err := row.Scan(&job.ID, &job.ProjectID, &job.ApplicationID, &job.Number, &job.Metadata, &job.HealthPath, &job.InternalPort); err != nil {
+	if err := row.Scan(&job.ID, &job.ProjectID, &job.ApplicationID, &job.Number, &job.Metadata, &job.Branch, &job.ProjectGitURL, &job.HealthPath, &job.InternalPort); err != nil {
 		return deploymentJob{}, err
 	}
 
@@ -143,17 +148,18 @@ func (r *Runner) claimDeploymentByID(ctx context.Context, deploymentID string) (
 	defer tx.Rollback(ctx)
 
 	row := tx.QueryRow(ctx, `
-		SELECT d.id, d.project_id, d.application_id, d.deployment_number, d.metadata,
+		SELECT d.id, d.project_id, d.application_id, d.deployment_number, d.metadata, d.branch, p.git_url,
 			a.health_check_path,
 			COALESCE((a.ports->0->>'internal')::int, 8080) AS internal_port
 		FROM deployments d
 		JOIN applications a ON a.id = d.application_id
+		JOIN projects p ON p.id = d.project_id
 		WHERE d.id = $1 AND d.status = 'pending'
 		FOR UPDATE
 	`, deploymentID)
 
 	var job deploymentJob
-	if err := row.Scan(&job.ID, &job.ProjectID, &job.ApplicationID, &job.Number, &job.Metadata, &job.HealthPath, &job.InternalPort); err != nil {
+	if err := row.Scan(&job.ID, &job.ProjectID, &job.ApplicationID, &job.Number, &job.Metadata, &job.Branch, &job.ProjectGitURL, &job.HealthPath, &job.InternalPort); err != nil {
 		return deploymentJob{}, err
 	}
 
@@ -185,9 +191,9 @@ func (r *Runner) execute(ctx context.Context, job deploymentJob) error {
 		return r.failDeployment(ctx, job.ID, fmt.Errorf("list steps: %w", err))
 	}
 
-	sourcePath, hasSourcePath := stringMetadata(job.Metadata, "source_path")
-	if hasSourcePath {
-		return r.executeDockerLocal(ctx, job, steps, sourcePath, startedAt)
+	source, hasSource := r.deploymentSource(job)
+	if hasSource {
+		return r.executeSourceDeployment(ctx, job, steps, source, startedAt)
 	}
 
 	for _, step := range steps {
@@ -229,18 +235,17 @@ func (r *Runner) execute(ctx context.Context, job deploymentJob) error {
 	return err
 }
 
-func (r *Runner) executeDockerLocal(ctx context.Context, job deploymentJob, steps []deploymentStep, sourcePath string, startedAt time.Time) error {
-	sourceDir, err := r.resolveSourcePath(sourcePath)
-	if err != nil {
-		return r.failDeployment(ctx, job.ID, err)
-	}
-
+func (r *Runner) executeSourceDeployment(ctx context.Context, job deploymentJob, steps []deploymentStep, source deploymentSource, startedAt time.Time) error {
+	defer func() { source.Cleanup() }()
 	imageTag := fmt.Sprintf("paas-local/%s:%s", shortID(job.ApplicationID), shortID(job.ID))
 	containerName := fmt.Sprintf("paas-%s", shortID(job.ApplicationID))
 	hostPort, err := freePort()
 	if err != nil {
 		return r.failDeployment(ctx, job.ID, err)
 	}
+
+	var detected detection.Result
+	healthPath := job.HealthPath
 
 	for _, step := range steps {
 		if err := r.startStep(ctx, job.ID, step); err != nil {
@@ -249,16 +254,25 @@ func (r *Runner) executeDockerLocal(ctx context.Context, job deploymentJob, step
 
 		switch step.Type {
 		case "clone":
-			err = r.runSourceStep(ctx, job.ID, step, sourceDir)
+			err = r.runSourceStep(ctx, job.ID, step, &source)
+			if err == nil {
+				detected, err = r.detectSource(ctx, job, step, source)
+				if err == nil {
+					job.InternalPort = detected.InternalPort
+					if detected.HealthCheckPath != "" {
+						healthPath = detected.HealthCheckPath
+					}
+				}
+			}
 		case "build":
-			err = r.runBuildStep(ctx, job.ID, step, sourceDir, imageTag)
+			err = r.runBuildStep(ctx, job.ID, step, source.Dir, imageTag, detected)
 		case "deploy":
 			if statusErr := r.updateDeploymentStatus(ctx, job.ID, "deploying"); statusErr != nil {
 				return r.failDeployment(ctx, job.ID, statusErr)
 			}
 			err = r.runDeployStep(ctx, job, step, imageTag, containerName, hostPort)
 		case "verify":
-			err = r.runVerifyStep(ctx, job.ID, step, hostPort, job.HealthPath)
+			err = r.runVerifyStep(ctx, job.ID, step, hostPort, healthPath)
 		default:
 			err = r.runDummyStepBody(ctx, job.ID, step)
 		}
@@ -368,15 +382,163 @@ func (r *Runner) failStep(ctx context.Context, stepID string, cause error) error
 	return err
 }
 
-func (r *Runner) runSourceStep(ctx context.Context, deploymentID string, step deploymentStep, sourceDir string) error {
-	return r.log(ctx, deploymentID, &step.ID, "info", "clone", fmt.Sprintf("Using local source %s", sourceDir), nil)
+type deploymentSource struct {
+	Type    string
+	Ref     string
+	Branch  *string
+	Dir     string
+	Cleanup func()
 }
 
-func (r *Runner) runBuildStep(ctx context.Context, deploymentID string, step deploymentStep, sourceDir, imageTag string) error {
+func (r *Runner) deploymentSource(job deploymentJob) (deploymentSource, bool) {
+	if sourcePath, ok := stringMetadata(job.Metadata, "source_path"); ok {
+		sourceDir, err := r.resolveSourcePath(sourcePath)
+		if err != nil {
+			return deploymentSource{
+				Type:    "local_path",
+				Ref:     sourcePath,
+				Dir:     "",
+				Cleanup: noopSourceCleanup,
+			}, true
+		}
+		return deploymentSource{
+			Type:    "local_path",
+			Ref:     sourcePath,
+			Dir:     sourceDir,
+			Cleanup: noopSourceCleanup,
+		}, true
+	}
+	if gitURL, ok := stringMetadata(job.Metadata, "git_url"); ok {
+		return r.gitDeploymentSource(gitURL, job.Branch), true
+	}
+	if job.ProjectGitURL != nil && strings.TrimSpace(*job.ProjectGitURL) != "" {
+		return r.gitDeploymentSource(strings.TrimSpace(*job.ProjectGitURL), job.Branch), true
+	}
+	return deploymentSource{}, false
+}
+
+func (r *Runner) gitDeploymentSource(gitURL string, branch *string) deploymentSource {
+	return deploymentSource{
+		Type:    "git",
+		Ref:     gitURL,
+		Branch:  branch,
+		Cleanup: noopSourceCleanup,
+	}
+}
+
+func (r *Runner) runSourceStep(ctx context.Context, deploymentID string, step deploymentStep, source *deploymentSource) error {
+	if source.Type == "local_path" {
+		if source.Dir == "" {
+			return fmt.Errorf("source fetch failed: source_path %q could not be resolved inside workspace root", source.Ref)
+		}
+		return r.log(ctx, deploymentID, &step.ID, "info", "clone", fmt.Sprintf("Using local source %s", source.Dir), nil)
+	}
+
+	tempDir, err := os.MkdirTemp("", "paas-deployment-source-*")
+	if err != nil {
+		return err
+	}
+	source.Dir = tempDir
+	source.Cleanup = func() { _ = os.RemoveAll(tempDir) }
+
+	args := []string{"clone", "--depth", "1", "--single-branch"}
+	if source.Branch != nil && strings.TrimSpace(*source.Branch) != "" {
+		args = append(args, "--branch", strings.TrimSpace(*source.Branch))
+	}
+	args = append(args, source.Ref, source.Dir)
+
+	if err := r.log(ctx, deploymentID, &step.ID, "info", "clone", fmt.Sprintf("Cloning public repository %s", source.Ref), nil); err != nil {
+		return err
+	}
+	if err := r.runCommand(ctx, deploymentID, &step.ID, "clone", "", "git", args...); err != nil {
+		return fmt.Errorf("source fetch failed: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) detectSource(ctx context.Context, job deploymentJob, step deploymentStep, source deploymentSource) (detection.Result, error) {
+	result, err := detection.Detect(source.Dir)
+	if err != nil {
+		return detection.Result{}, fmt.Errorf("source detection failed: %w", err)
+	}
+	if err := detection.IsDeployable(result); err != nil {
+		return result, fmt.Errorf("source detection failed: %w", err)
+	}
+
+	message := fmt.Sprintf("Detected %s app using %s", result.Framework, result.BuildStrategy)
+	if result.PackageManager != "" {
+		message = fmt.Sprintf("Detected %s app using %s", result.Framework, result.PackageManager)
+	}
+	if err := r.log(ctx, job.ID, &step.ID, "info", "detect", message, map[string]any{
+		"runtime":        result.Runtime,
+		"framework":      result.Framework,
+		"build_strategy": result.BuildStrategy,
+		"confidence":     result.Confidence,
+	}); err != nil {
+		return detection.Result{}, err
+	}
+
+	if err := r.storeSourceDetection(ctx, job, source, result); err != nil {
+		return detection.Result{}, err
+	}
+	return result, nil
+}
+
+func (r *Runner) runBuildStep(ctx context.Context, deploymentID string, step deploymentStep, sourceDir, imageTag string, result detection.Result) error {
 	if err := r.log(ctx, deploymentID, &step.ID, "info", "build", fmt.Sprintf("Building Docker image %s", imageTag), nil); err != nil {
 		return err
 	}
-	return r.runCommand(ctx, deploymentID, &step.ID, "build", sourceDir, "docker", "build", "-t", imageTag, ".")
+
+	if result.BuildStrategy == detection.BuildStrategyDockerfile {
+		if err := r.runCommand(ctx, deploymentID, &step.ID, "build", sourceDir, "docker", "build", "-t", imageTag, "."); err != nil {
+			return fmt.Errorf("build command failed: %w", err)
+		}
+		return nil
+	}
+
+	dockerfile, err := detection.GenerateDockerfile(result)
+	if err != nil {
+		return err
+	}
+	tempDockerfile, err := os.CreateTemp("", "paas-generated-Dockerfile-*")
+	if err != nil {
+		return err
+	}
+	tempPath := tempDockerfile.Name()
+	defer os.Remove(tempPath)
+	if _, err := tempDockerfile.WriteString(dockerfile); err != nil {
+		_ = tempDockerfile.Close()
+		return err
+	}
+	if err := tempDockerfile.Close(); err != nil {
+		return err
+	}
+	if err := r.log(ctx, deploymentID, &step.ID, "info", "build", "Using generated Dockerfile outside source repository", map[string]any{
+		"build_strategy": result.BuildStrategy,
+	}); err != nil {
+		return err
+	}
+	if err := r.runCommand(ctx, deploymentID, &step.ID, "build", sourceDir, "docker", "build", "-f", tempPath, "-t", imageTag, "."); err != nil {
+		return fmt.Errorf("build command failed: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) storeSourceDetection(ctx context.Context, job deploymentJob, source deploymentSource, result detection.Result) error {
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO source_detections (
+			project_id, application_id, deployment_id, source_type, source_ref, branch,
+			runtime, framework, package_manager, build_strategy, install_command,
+			build_command, start_command, output_directory, internal_port, health_check_path,
+			confidence, reasons, metadata
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+	`, job.ProjectID, job.ApplicationID, job.ID, source.Type, source.Ref, source.Branch,
+		result.Runtime, result.Framework, optionalString(result.PackageManager), result.BuildStrategy,
+		optionalString(result.InstallCommand), optionalString(result.BuildCommand), optionalString(result.StartCommand),
+		optionalString(result.OutputDirectory), result.InternalPort, result.HealthCheckPath, result.Confidence,
+		result.Reasons, result.Metadata)
+	return err
 }
 
 func (r *Runner) runDeployStep(ctx context.Context, job deploymentJob, step deploymentStep, imageTag, containerName string, hostPort int) error {
@@ -398,7 +560,7 @@ func (r *Runner) runDeployStep(ctx context.Context, job deploymentJob, step depl
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", hostPort, job.InternalPort),
 		imageTag,
 	); err != nil {
-		return err
+		return fmt.Errorf("container start failed: %w", err)
 	}
 
 	if _, err := r.db.Exec(ctx, `
@@ -610,16 +772,19 @@ func (r *Runner) log(ctx context.Context, deploymentID string, stepID *string, l
 }
 
 func (r *Runner) failDeployment(ctx context.Context, deploymentID string, cause error) error {
-	message := cause.Error()
+	explanation := explainDeploymentError(cause)
 	_, _ = r.db.Exec(ctx, `
 		UPDATE deployments
-		SET status = 'failed', finished_at = NOW()
+		SET status = 'failed', finished_at = NOW(), metadata = metadata || $2
 		WHERE id = $1
-	`, deploymentID)
+	`, deploymentID, map[string]any{"error_summary": explanation})
 	_, _ = r.db.Exec(ctx, `
-		INSERT INTO deployment_logs (deployment_id, level, source, message)
-		VALUES ($1, 'error', 'worker', $2)
-	`, deploymentID, message)
+		INSERT INTO deployment_logs (deployment_id, level, source, message, metadata)
+		VALUES ($1, 'error', 'worker', $2, $3)
+	`, deploymentID, explanation.Summary, map[string]any{
+		"raw_error":     cause.Error(),
+		"error_summary": explanation,
+	})
 	return cause
 }
 
@@ -635,6 +800,16 @@ func stringMetadata(metadata map[string]any, key string) (string, bool) {
 	text = strings.TrimSpace(text)
 	return text, text != ""
 }
+
+func optionalString(value string) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func noopSourceCleanup() {}
 
 func shortID(id string) string {
 	id = strings.ReplaceAll(id, "-", "")

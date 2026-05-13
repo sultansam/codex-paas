@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./styles.css";
 
 export const metadata: Metadata = {
-  title: "PaaS Indonesia",
-  description: "Developer cloud platform for Indonesian teams"
+  title: "Kalkulator Setoran Pempek",
+  description: "Hitung penjualan, insentif, uang makan, QRIS, dan setoran pempek keliling"
 };
 
 export default function RootLayout({

@@ -57,6 +57,13 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /v1/projects/{project_id}/deployments/{deployment_id}", s.requireAuth(http.HandlerFunc(s.getDeployment)))
 	s.mux.Handle("GET /v1/projects/{project_id}/deployments/{deployment_id}/logs", s.requireAuth(http.HandlerFunc(s.listDeploymentLogs)))
 	s.mux.Handle("GET /v1/projects/{project_id}/deployments/{deployment_id}/events", s.requireAuth(http.HandlerFunc(s.streamDeploymentEvents)))
+
+	s.mux.Handle("POST /v1/projects/{project_id}/source-detections", s.requireAuth(http.HandlerFunc(s.createSourceDetection)))
+
+	s.mux.Handle("GET /v1/projects/{project_id}/domains", s.requireAuth(http.HandlerFunc(s.listDomains)))
+	s.mux.Handle("POST /v1/projects/{project_id}/domains", s.requireAuth(http.HandlerFunc(s.createDomain)))
+	s.mux.Handle("POST /v1/projects/{project_id}/domains/{domain_id}/verify", s.requireAuth(http.HandlerFunc(s.verifyDomain)))
+	s.mux.Handle("DELETE /v1/projects/{project_id}/domains/{domain_id}", s.requireAuth(http.HandlerFunc(s.deleteDomain)))
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
